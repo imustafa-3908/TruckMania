@@ -1,4 +1,26 @@
+# Dependencies
 node_modules/
+**/node_modules/
+
+# Environment & secrets
 .env
-.env*.local
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Build outputs & caches
 dist/
+build/
+coverage/
+.vite/
+.cache/
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Local uploads / proof-of-delivery files (if added later)
+backend/uploads/
