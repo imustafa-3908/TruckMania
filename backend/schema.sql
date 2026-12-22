@@ -1,142 +1,123 @@
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+BEGIN;
 
-CREATE TYPE user_role AS ENUM (
-  'shipper', 'fleet_company', 'dispatcher', 'driver',
-  'operations_manager', 'finance_officer', 'admin'
-);
-
-CREATE TYPE load_status AS ENUM (
-  'Posted', 'Bidding', 'Awarded', 'Assigned',
-  'Picked Up', 'In Transit', 'Delivered', 'Closed', 'Cancelled'
-);
+DROP TABLE IF EXISTS
+  notifications,
+  driver_enrollments,
+  truck_maintenance_logs,
+  truck_photos,
+  shipment_assignments,
+  shipments,
+  trucks,
+  companies,
+  users
+CASCADE;
 
 CREATE TABLE companies (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  name VARCHAR(150) NOT NULL,
-  company_type VARCHAR(30) CHECK (company_type IN ('shipper', 'fleet')),
-  ntn_or_reg_no VARCHAR(60),
-  verified BOOLEAN DEFAULT FALSE,
-  rating NUMERIC(3,2) DEFAULT 0.00,
-  credit_limit NUMERIC(12,2) DEFAULT 0.00,
-  created_at TIMESTAMP DEFAULT NOW()
+  id BIGSERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  company_type TEXT NOT NULL CHECK (company_type IN ('shipper', 'fleet')),
+  verified BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE users (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  company_id UUID REFERENCES companies(id) ON DELETE SET NULL,
-  full_name VARCHAR(120) NOT NULL,
-  email VARCHAR(150) UNIQUE NOT NULL,
+  id BIGSERIAL PRIMARY KEY,
+  company_id BIGINT REFERENCES companies(id) ON DELETE SET NULL,
+  username TEXT NOT NULL UNIQUE,
+  full_name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
-  role user_role NOT NULL DEFAULT 'shipper',
-  phone VARCHAR(30),
-  created_at TIMESTAMP DEFAULT NOW()
+  phone TEXT,
+  avatar_url TEXT,
+  role TEXT NOT NULL CHECK (
+    role IN ('shipper', 'fleet_company', 'dispatcher', 'driver', 'trucks', 'admin')
+  ),
+  driver_mode TEXT CHECK (driver_mode IN ('fleet', 'independent')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE trucks (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  company_id UUID REFERENCES companies(id) ON DELETE CASCADE,
-  registration_no VARCHAR(50) UNIQUE NOT NULL,
-  truck_type VARCHAR(50) NOT NULL,
-  capacity_tons NUMERIC(6,2) NOT NULL,
-  odometer_km NUMERIC(10,1) DEFAULT 0,
-  insurance_expiry DATE NOT NULL,
-  fitness_expiry DATE NOT NULL,
-  permit_expiry DATE NOT NULL,
-  status VARCHAR(30) DEFAULT 'Available'
-    CHECK (status IN ('Available', 'Booked', 'In Transit', 'Maintenance')),
-  next_service_km NUMERIC(10,1),
-  created_at TIMESTAMP DEFAULT NOW()
+  id BIGSERIAL PRIMARY KEY,
+  owner_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+  company_id BIGINT REFERENCES companies(id) ON DELETE CASCADE,
+  assigned_driver_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+  plate_number TEXT NOT NULL UNIQUE,
+  make_model TEXT NOT NULL,
+  capacity_tons NUMERIC(8,2),
+  status TEXT NOT NULL DEFAULT 'available'
+    CHECK (status IN ('available', 'assigned', 'in_transit', 'maintenance')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE drivers (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  user_id UUID REFERENCES users(id) ON DELETE SET NULL,
-  company_id UUID REFERENCES companies(id) ON DELETE CASCADE,
-  full_name VARCHAR(120) NOT NULL,
-  license_no VARCHAR(60) UNIQUE NOT NULL,
-  license_class VARCHAR(20) NOT NULL,
-  license_expiry DATE NOT NULL,
-  experience_years INT DEFAULT 0,
-  shift_status VARCHAR(30) DEFAULT 'Available'
-    CHECK (shift_status IN ('Available', 'On Trip', 'Resting', 'Off Duty')),
-  safety_score NUMERIC(4,1) DEFAULT 100.0,
-  created_at TIMESTAMP DEFAULT NOW()
+CREATE TABLE truck_photos (
+  id BIGSERIAL PRIMARY KEY,
+  truck_id BIGINT NOT NULL REFERENCES trucks(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  caption TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE loads (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  shipper_id UUID REFERENCES companies(id) ON DELETE CASCADE,
-  created_by UUID REFERENCES users(id),
-  origin VARCHAR(150) NOT NULL,
-  destination VARCHAR(150) NOT NULL,
-  cargo_type VARCHAR(80) NOT NULL,
-  weight_tons NUMERIC(6,2) NOT NULL,
-  dimensions VARCHAR(80),
-  required_truck_type VARCHAR(50) NOT NULL,
-  distance_km NUMERIC(8,1) DEFAULT 0,
-  suggested_rate NUMERIC(12,2) DEFAULT 0,
-  pickup_window_start TIMESTAMP,
-  delivery_window_end TIMESTAMP,
-  status load_status DEFAULT 'Posted',
-  created_at TIMESTAMP DEFAULT NOW()
-);
-
-CREATE TABLE bids (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  load_id UUID REFERENCES loads(id) ON DELETE CASCADE,
-  fleet_company_id UUID REFERENCES companies(id) ON DELETE CASCADE,
-  offered_rate NUMERIC(12,2) NOT NULL,
-  est_pickup_at TIMESTAMP,
+CREATE TABLE truck_maintenance_logs (
+  id BIGSERIAL PRIMARY KEY,
+  truck_id BIGINT NOT NULL REFERENCES trucks(id) ON DELETE CASCADE,
+  service_type TEXT NOT NULL,
   notes TEXT,
-  status VARCHAR(20) DEFAULT 'Pending'
-    CHECK (status IN ('Pending', 'Accepted', 'Rejected')),
-  created_at TIMESTAMP DEFAULT NOW()
+  cost NUMERIC(10,2) DEFAULT 0,
+  serviced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE dispatches (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  load_id UUID UNIQUE REFERENCES loads(id) ON DELETE CASCADE,
-  truck_id UUID REFERENCES trucks(id),
-  driver_id UUID REFERENCES drivers(id),
-  dispatcher_id UUID REFERENCES users(id),
-  agreed_rate NUMERIC(12,2) NOT NULL,
-  pickup_proof_url TEXT,
-  delivery_proof_url TEXT,
-  delivery_recipient VARCHAR(120),
-  delivered_at TIMESTAMP,
-  created_at TIMESTAMP DEFAULT NOW()
+CREATE TABLE shipments (
+  id BIGSERIAL PRIMARY KEY,
+  shipper_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  target_company_id BIGINT REFERENCES companies(id) ON DELETE SET NULL,
+  visibility TEXT NOT NULL DEFAULT 'public' CHECK (visibility IN ('public', 'direct')),
+  status TEXT NOT NULL DEFAULT 'open'
+    CHECK (status IN ('open', 'accepted', 'declined', 'in_transit', 'delivered', 'cancelled')),
+  origin TEXT NOT NULL,
+  destination TEXT NOT NULL,
+  cargo_type TEXT NOT NULL,
+  pickup_date DATE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE trip_expenses (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  dispatch_id UUID REFERENCES dispatches(id) ON DELETE CASCADE,
-  expense_type VARCHAR(30)
-    CHECK (expense_type IN ('fuel', 'toll', 'parking', 'repair', 'detention', 'other')),
-  amount NUMERIC(10,2) NOT NULL,
-  fuel_liters NUMERIC(8,2),
-  odometer_km NUMERIC(10,1),
-  description TEXT,
-  created_at TIMESTAMP DEFAULT NOW()
+CREATE TABLE shipment_assignments (
+  id BIGSERIAL PRIMARY KEY,
+  shipment_id BIGINT NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
+  company_id BIGINT REFERENCES companies(id) ON DELETE SET NULL,
+  truck_id BIGINT REFERENCES trucks(id) ON DELETE SET NULL,
+  driver_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+  decided_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+  decision TEXT NOT NULL CHECK (decision IN ('accepted', 'declined')),
+  decided_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE invoices (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  dispatch_id UUID UNIQUE REFERENCES dispatches(id) ON DELETE CASCADE,
-  freight_amount NUMERIC(12,2) NOT NULL,
-  accessorial_charges NUMERIC(12,2) DEFAULT 0,
-  penalty_amount NUMERIC(12,2) DEFAULT 0,
-  total_amount NUMERIC(12,2) NOT NULL,
-  status VARCHAR(20) DEFAULT 'Unpaid'
-    CHECK (status IN ('Unpaid', 'Partially Paid', 'Paid')),
-  issued_at TIMESTAMP DEFAULT NOW()
+CREATE TABLE driver_enrollments (
+  id BIGSERIAL PRIMARY KEY,
+  driver_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  choice TEXT NOT NULL CHECK (choice IN ('fleet_company', 'personal_truck')),
+  target_company_id BIGINT REFERENCES companies(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pending'
+    CHECK (status IN ('pending', 'accepted', 'declined', 'enrolled')),
+  reviewed_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  reviewed_at TIMESTAMPTZ
 );
 
-CREATE TABLE audit_logs (
-  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-  actor_id UUID REFERENCES users(id) ON DELETE SET NULL,
-  entity_type VARCHAR(40) NOT NULL,
-  entity_id UUID,
-  action VARCHAR(80) NOT NULL,
-  details JSONB,
-  created_at TIMESTAMP DEFAULT NOW()
+CREATE TABLE notifications (
+  id BIGSERIAL PRIMARY KEY,
+  recipient_user_id BIGINT REFERENCES users(id) ON DELETE CASCADE,
+  recipient_role TEXT,
+  category TEXT NOT NULL CHECK (category IN ('enrollment', 'shipment', 'alert', 'fleet')),
+  title TEXT NOT NULL,
+  payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  is_read BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE INDEX idx_shipments_shipper ON shipments(shipper_id);
+CREATE INDEX idx_shipments_public_open ON shipments(status) WHERE visibility = 'public';
+CREATE INDEX idx_notifications_recipient ON notifications(recipient_user_id, is_read);
+CREATE INDEX idx_notifications_admin ON notifications(recipient_role) WHERE recipient_role = 'admin';
+
+COMMIT;

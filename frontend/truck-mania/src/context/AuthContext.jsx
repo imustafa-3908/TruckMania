@@ -1,41 +1,53 @@
-import { createContext, useContext, useState } from 'react';
-import api from '../api/axios';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { api } from '../lib/api.js';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => {
-    const raw = localStorage.getItem('tm_user');
-    return raw ? JSON.parse(raw) : null;
-  });
+  const [user, setUser] = useState(null);
+  const [loading, setLoading] = useState(true);
 
-  const saveSession = (data) => {
-    localStorage.setItem('tm_token', data.token);
-    localStorage.setItem('tm_user', JSON.stringify(data.user));
-    setUser(data.user);
-  };
+  const refreshMe = useCallback(async () => {
+    const token = localStorage.getItem('tm_token');
+    if (!token) {
+      setUser(null);
+      setLoading(false);
+      return;
+    }
+    try {
+      const data = await api('/auth/me');
+      setUser(data.user || null);
+    } catch {
+      localStorage.removeItem('tm_token');
+      setUser(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  const login = async (email, password) => {
-    const { data } = await api.post('/auth/login', { email, password });
-    saveSession(data);
-  };
+  useEffect(() => {
+    refreshMe();
+  }, [refreshMe]);
 
-  const register = async (payload) => {
-    const { data } = await api.post('/auth/register', payload);
-    saveSession(data);
-  };
+  const setSession = useCallback((nextUser, token) => {
+    if (token) {
+      localStorage.setItem('tm_token', token);
+    }
+    setUser(nextUser || null);
+  }, []);
 
-  const logout = () => {
+  const logout = useCallback(() => {
     localStorage.removeItem('tm_token');
-    localStorage.removeItem('tm_user');
     setUser(null);
-  };
+  }, []);
 
   return (
-    <AuthContext.Provider value={{ user, login, register, logout }}>
+    <AuthContext.Provider value={{ user, loading, setSession, refreshMe, logout }}>
       {children}
     </AuthContext.Provider>
   );
 }
 
-export const useAuth = () => useContext(AuthContext);
+export function useAuth() {
+  return useContext(AuthContext);
+}
